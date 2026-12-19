@@ -98,3 +98,13 @@ Live result (ollama / qwen2.5-coder:7b): metric 7/7; agent: E2, E3, E4, E6 PASS;
 - **After:** the year filter is gone from both (confirmed in the generated SQL). Agent results are unchanged at 4/7: E1 FAIL (ambiguous wording, as agreed), **E5 still FAIL**, E7 XFAIL. Median latency ~2.2 s.
 - **Second cause found (open):** the model now writes `GROUP BY account_id, account_name`. Names vary within an account_id (D6), so each account's revenue is split across its names, and the top 5 becomes a tie at $747,500 instead of ACC-9893 at $845,500. This breaks glossary rule 2 ("never group by account_name") and is E7's documented risk. No further prompt change pending the user's decision.
 - **Decision (user):** commit the prompt fix as is. The account_name grouping is recorded as a **T7 known limitation** (task line updated), with no guardrail for now.
+
+## T7
+T7: Claude raised 5 points. Resolved:
+1. **Session log**: the user runs `/export` themselves; Claude trims it into `docs/session-log.md` (user's messages verbatim, short per-task summaries, overrides; email and secrets redacted; system messages left out).
+2. **Single demo command**: added `python -m app demo` (build + 3 stakeholder questions, reusing `build()` and `ask()`).
+3. One copy of the diagram, in `docs/architecture.md`, linked from the README (avoids two drifting copies).
+4. `.env.example` now says the key is needed only for `provider=anthropic`.
+5. Timebox line: the user supplied the exact wording; added to the README as "## Build time" (commit times 18:07–18:46 agree).
+The README includes both items required by tasks.md: next step "views in a separate attached DB" and limitation "local model groups by account_name (E5 fail, E7 XFAIL)".
+Session log: the user ran `/export` to `docs/raw-session.txt`. Claude read it, checked it for emails, keys and local paths (none in content; the CLI header showing the account plan and one scratchpad path were dropped), wrote `docs/session-log.md` with every user message word for word plus short summaries and overrides (★), and deleted the raw file before any commit.
