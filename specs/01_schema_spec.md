@@ -5,8 +5,9 @@ Target: DuckDB tables `invoices_clean` (expected **5,000 rows**), `accounts`, `d
 Every rule below has an ID; code must cite it (`# SPEC S3.2`).
 
 ## S1. Load
-- S1.1 Read every column as string; empty string → NULL. Never let the CSV reader infer types.
-- S1.2 Trim whitespace on all fields before any mapping (plan has values like `" Starter "`).
+- S1.1 Read every column as string. Never let the CSV reader infer types.
+- S1.2 Trim whitespace on all fields before any mapping (plan has values like `" Starter "`); **then** empty string → NULL (so whitespace-only values become NULL).
+- S1.3 Drop exact duplicates on the raw (untrimmed) string values of all 19 columns immediately after load (82 rows; 5,125 → 5,043).
 
 ## S2. `invoices_clean` columns
 | Column | Type | Rule | Nullable |
@@ -58,7 +59,7 @@ Every rule below has an ID; code must cite it (`# SPEC S3.2`).
 - **S3.10 mrr_usd:** `list_price[plan] × seats × (1 − discount_pct/100)`, list_price from config `{starter: 49, pro: 99, enterprise: 299}`. Independent of billing cycle and currency. List price is already USD.
 
 ## S4. Deduplication (runs after S3)
-- S4.1 Drop exact duplicates on all 19 raw columns (82 rows).
+- S4.1 Exact duplicates: see S1.3 (removed at load).
 - S4.2 For each `invoice_id` that is still duplicated, keep the row whose normalized status ranks first in **[refunded, void, paid, failed, pending]**. Set `had_status_conflict = true` on the kept row if the group had more than one distinct normalized status (16 ids). Log every dropped row to `dq_log` as `NEAR_DUP_DROPPED`.
 - S4.3 After S4, `invoice_id` must be unique. Assert this.
 
@@ -68,6 +69,18 @@ Every rule below has an ID; code must cite it (`# SPEC S3.2`).
 
 ## S6. `dq_log`
 Columns: `invoice_id, rule_id, raw_value, action ('fixed'|'excluded'|'dropped'), note`.
+
+| rule_id | action | Source |
+|---|---|---|
+| `UNMAPPED_PLAN`, `UNMAPPED_BILLING_CYCLE`, `UNMAPPED_STATUS`, `UNMAPPED_CHURNED` | excluded | S3.1–S3.3, S3.9 |
+| `UNMAPPED_PAYMENT_METHOD` | fixed (set to NULL, row kept) | S3.7 |
+| `EMAIL_AT_FIXED` | fixed | S3.6 (invalid emails are not logged; `email_valid` captures them) |
+| `OUT_OF_RANGE_SEATS` (integer > 0), `OUT_OF_RANGE_DISCOUNT_PCT` (0 ≤ x < 100), `OUT_OF_RANGE_CSAT_SCORE` (integer 1–5, NULL allowed), `OUT_OF_RANGE_SUPPORT_TICKETS` (integer ≥ 0) | excluded | S2 types/ranges; a non-numeric or (non-nullable) NULL value also counts as out of range |
+| `CURRENCY_MISMATCH` | see S3.4 (to be settled in T2) | S3.4 |
+| `BAD_DATE` | excluded | S3.8 |
+| `NEAR_DUP_DROPPED` | dropped | S4.2 |
+
+No log rows for trimming (S1.2).
 The pipeline prints a summary of counts per rule_id at the end of every run.
 
 ## S7. Acceptance checks (pipeline fails if any is false)

@@ -1,7 +1,7 @@
 # Tasks (one commit each; Claude Code implements one task per approval)
 
 - [x] T0 Scaffold: `app/`, `evals/`, `tests/`, `config.yaml`, `.env.example`, `.gitignore` (.env, *.duckdb), `CLAUDE.md`. Commit the specs **before** any code.
-- [ ] T1 Load + normalize (S1, S3.1–S3.3, S3.6, S3.7, S3.9) with dq_log. Tests.
+- [x] T1 Load + normalize (S1, S3.1–S3.3, S3.6, S3.7, S3.9) with dq_log. Tests.
 - [ ] T2 Dates + amounts + FX + MRR (S3.4, S3.5, S3.8, S3.10). Tests.
 - [ ] T3 Dedup (S4) + accounts (S5) + acceptance checks (S7) → DuckDB. `python -m app build` prints the DQ summary.
 - [ ] T4 Views M1–M5. Metric-layer evals E1–E6 pass against reference_answers.py.
