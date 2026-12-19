@@ -17,8 +17,19 @@ def main(argv=None):
         except AcceptanceError as e:
             raise SystemExit(str(e))
         return
-    raise NotImplementedError("ask: implemented in T5")
+    from app.agent import ask as ask_question
+    result = ask_question(args.question)
+    print(result.answer)
+    print(f"\nSQL:\n{result.sql or '(none)'}")
+    if result.rows:
+        print(f"\nRows ({len(result.rows)}, first 10):")
+        for row in result.rows[:10]:
+            print(f"  {row}")
+    if result.error:
+        print(f"\nError: {result.error}")
+    print(f"\nstatus={result.status} latency={result.latency_ms} ms")
+    return 1 if result.status == "error" else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

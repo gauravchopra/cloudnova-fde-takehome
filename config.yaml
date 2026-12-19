@@ -1,11 +1,19 @@
 # All tunables live here; secrets live only in .env (SPEC 03 §Config).
 
-llm:
-  model: claude-sonnet-5-5   # SPEC 03 §Config; switch to claude-opus-5-5 here if needed
-  temperature: 0             # SPEC 03 §Config
+llm:                         # SPEC 03 §Config
+  provider: ollama           # ollama (default: local, data stays on-prem, no key) | anthropic (optional)
+  model: qwen2.5-coder:7b    # for provider=anthropic use e.g. claude-sonnet-5-5
+  base_url: http://localhost:11434  # ollama only
+  timeout_s: 120             # ollama only: per-call HTTP timeout (local 7B model)
+  effort: low                # anthropic only (replaces temperature, which Sonnet 5.5 rejects)
+  max_tokens: 4000           # anthropic only; includes adaptive-thinking tokens
 
 db:
   path: data/cloudnova.duckdb  # SPEC 03 §Config (gitignored via *.duckdb)
+
+query:
+  timeout_s: 5   # SPEC G4
+  max_rows: 50   # SPEC G3 / Answer.rows
 
 data:
   raw_path: data/cloudnova_invoices.csv  # SPEC S1

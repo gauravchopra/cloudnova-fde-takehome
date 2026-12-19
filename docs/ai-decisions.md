@@ -50,3 +50,23 @@ T4: Claude flagged 7 gaps; all resolved as suggested, with specs 02 and 04 amend
 6. `python -m evals.run` reads the built DB and stops if it is missing; no silent rebuild.
 7. One pytest checks that the oracle reproduces the 04 spec table, so spec, oracle and pipeline can't drift apart.
 Result: metric layer 7/7 PASS (E1, E2, E2b, E3, E4, E5, E6).
+
+## T5
+T5: Claude flagged 7 gaps plus credentials. Resolved, with spec 03 amended:
+1. **No `temperature`.** `claude-sonnet-5-5` rejects non-default sampling parameters (400). Answers stay steady through a fixed prompt, structured output and `llm.effort: low`. The config test was updated.
+2. **`in_scope` added** to the SQL JSON (`{in_scope, sql, assumptions}`), enforced by structured output (`output_config.format` JSON schema). G5 uses it.
+3. **`llm.effort: low`** for both calls, for latency (T6 reports it).
+4. **Deliberate omission: no server-side refusal fallback** (beta `server-side-fallback-2026-07-01`). The Claude API reference recommends it by default for Sonnet 5.5; the user chose a smaller API surface. A model refusal maps to `status='refused'`.
+5. G1 allows CTEs and UNION; G2 rejects table functions, schema-qualified names and `information_schema`; CTE names don't count as tables.
+6. A G1/G2 violation is not retried: `status='error'` with the SQL shown. Only execution errors (including a timeout) get the single retry.
+7. G3 lowers an existing LIMIT above 50 to 50.
+Credentials: an `ANTHROPIC_API_KEY` in `.env`, as the spec says (user creates it); no CLI sign-in. A missing key gives `status='error'` with a clear message, before any request.
+Defaults: the few-shot examples are not eval questions; view schemas and small-cardinality column values are read from DuckDB at runtime; rows are JSON-friendly (Decimal → float, date → ISO); the CLI exits 1 only on `error`.
+
+### T5 change of plan: local-first LLM provider
+The user has no paid API key, so the LLM provider is now config-driven, with spec 03 amended:
+- `llm.provider: ollama` is the default (`qwen2.5-coder:7b` at `http://localhost:11434`). Rationale: data stays on-prem, no key is needed, and correctness lives in the views and guardrails, not the model.
+- `anthropic` stays as an optional path; the key from `.env` is required only when `provider=anthropic`.
+- One adapter, `app/llm.py`, with `complete_json(system, user, schema)` and `complete_text(system, user)`. Ollama uses its `format` JSON-schema structured output and `temperature: 0` (fine locally; only Sonnet 5.5 rejects temperature). It calls Ollama's HTTP API through the standard library, so there's no new dependency.
+- `ask()`'s flow, the guardrails and the agent tests are unchanged; the fake client now implements the adapter. A new `tests/test_llm.py` covers both adapters without network or API.
+- Live check (local Ollama): refunds → "$8.2M refunded" ✓; out-of-scope weather question → refused ✓; E1 wording ("for paid invoices") → the model added `status='paid'` and returned paid-only gross $29.6M instead of net $27.8M. Left for T6 (agent-layer evals); the prompt was not tuned in T5.
