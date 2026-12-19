@@ -8,7 +8,10 @@ Each case is checked at two layers:
 **Oracle:** expected values come from `evals/reference_answers.py`, an independent pandas implementation written from these specs and **not** importing pipeline code. Never copy expected values from pipeline output.
 
 Tolerance: money ±$1.00; rates ±0.0005; rankings must match exactly.
-The runner reads the built database at `db.path` and stops if it is missing (it never rebuilds silently). E2 is checked for active accounts (E2) and all accounts (E2b). E5's CSAT flag is true, false or unknown (NULL).
+The runner reads the built database at `db.path` and stops if it is missing (it never rebuilds silently). `--layer metric|agent|all` (default `all`); each run writes `docs/eval_results.md` (tables, generated SQL, answers, latency) for reviewers who can't run the LLM.
+
+**Agent-layer grading (T6).** The answer text is rounded ("$8.2M refunded"), so it can't meet ±$1; grading uses the **rows** `ask()` returned, whatever the generated SQL called its columns: E1/E3/E6 money = some numeric cell within $1 (E3 by absolute value; E6 also needs 894, or 498 and 396); E2 = the first row's region is APAC; E4 = Enterprise and Starter rows within 0.0005 (a fraction or a percentage); E5/E7 = `account_id` order exact, ACC-9893's CSAT NULL/"unknown" (not fine) and ACC-3142 flagged. A non-`ok` status is a FAIL. Questions are used verbatim, one run each (the default provider uses `temperature: 0`), after one untimed warm-up call (model load). Each case reports latency, plus median and max.
+**Outcomes:** PASS; FAIL (unexpected, exit 1); XFAIL (E7 failing, expected); XPASS (E7 passing: reported, not a failure). A failure note says why it failed: E1 failing with the gross amount → "FAIL: ambiguous wording ('paid invoices' vs recognized revenue); spec decision = net" (expected stays net; no prompt tuning). E2 is checked for active accounts (E2) and all accounts (E2b). E5's CSAT flag is true, false or unknown (NULL).
 
 | ID | Question | Expected | Rules exercised |
 |---|---|---|---|

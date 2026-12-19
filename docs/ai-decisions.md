@@ -78,3 +78,16 @@ Fix, chosen by the user (a simpler rule than full scope tracking):
 2. **G4 defense in depth**: the agent's connection is read-only with `enable_external_access=false` and `lock_configuration=true`. File reads now fail with a permission error even if the parser misses something, and `SET` can't undo it.
 Regression tests: the 4 payloads, file reads through `'x.csv'` and `read_csv`, the setting being locked, and a check that ordinary CTEs still work. After the fix, the original exploit script is blocked on all 5 payloads.
 Deferred to T7 next steps: put the views in a separate attached DuckDB database so raw tables can't be reached from the agent's connection at all.
+
+## T6
+T6: Claude raised 8 points; all approved as suggested, with spec 04 amended:
+1. The agent layer grades `ask()`'s **result rows** with one check per case, whatever the column names. The answer text is rounded, so it can't meet ±$1.
+2. **E1** keeps its question as written and expects **net**. The live run returns paid-only gross ($29.6M) and is reported as "FAIL: ambiguous wording ('paid invoices' vs recognized revenue); spec decision = net". No prompt tuning.
+3. E7: XFAIL is expected and doesn't affect the exit code; XPASS is reported but not a failure. Failure notes say why each case actually failed.
+4. One untimed warm-up call, then median and max latency.
+5. `--layer metric|agent|all`; if Ollama is down, agent cases become FAILs rather than a crash.
+6. One run per case (`temperature: 0`).
+7. Every run writes `docs/eval_results.md` for reviewers.
+8. pytest stays offline: the grading checks and runner are tested with canned rows and `Answer`s.
+Live result (ollama / qwen2.5-coder:7b): metric 7/7; agent: E2, E3, E4, E6 PASS; **E1 FAIL** (as above); **E5 FAIL**; E7 XFAIL; median latency ~2.2 s, max ~6.7 s.
+**Finding (open):** E5 and E7 fail because the model adds `WHERE year = 2026` although neither question names a year. The likely trigger is the T5 prompt line "Today is 2026-12-18. 'This year' means 2026." It's a general prompt bias, not ambiguous wording. E7 didn't fail for its documented reason (grouping by account_name); it grouped by account_id but with the wrong time filter. The prompt is unchanged pending the user's decision.
