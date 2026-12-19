@@ -96,3 +96,74 @@ def test_real_file():  # counts from raw-value profiling of the provided CSV, no
     assert set(dq.rule_id) == {"EMAIL_AT_FIXED"}
     assert len(dq) == 140  # 142 `_at_` emails in the raw file, 140 after S1.3 dedup (counted on raw CSV)
     assert clean.email_valid.sum() == clean.contact_email.notna().sum()  # every non-blank email valid after fix
+
+
+@pytest.mark.parametrize("raw,currency,status,expected", [
+    ("$-4,900.00", "USD", "refunded", -4900.00), ("122,500.00 USD", "USD", "paid", 122500.00),
+    ("€9.5", "EUR", "paid", 9.50), ("31432", "USD", "paid", 31432.00), ("£1,555.75", "GBP", "pending", 1555.75),
+    ("4900.00", "USD", "Refund", -4900.00),  # positive refund made negative (D5)
+    ("-1960.00", "USD", "completed", 1960.00),  # negative non-refund made positive (D5)
+])
+def test_amount_local(tmp_path, raw, currency, status, expected):  # SPEC S3.4
+    clean, dq = run(tmp_path, [{"amount": raw, "currency": currency, "status": status}])
+    assert clean.loc[0, "amount_local"] == expected and dq.empty
+
+
+@pytest.mark.parametrize("raw,rule", [("€100.00", "CURRENCY_MISMATCH"), ("100.00 GBP", "CURRENCY_MISMATCH"),
+                                      ("n/a", "BAD_AMOUNT"), ("", "BAD_AMOUNT"), ("1.2.3", "BAD_AMOUNT")])
+def test_amount_rejected(tmp_path, raw, rule):  # SPEC S3.4 / S6
+    clean, dq = run(tmp_path, [{"amount": raw, "currency": "USD"}])
+    assert clean.empty and list(dq.rule_id) == [rule] and list(dq.action) == ["excluded"]
+
+
+@pytest.mark.parametrize("mode,expected", [("divide", 100.00), ("multiply", 116.64)])
+def test_amount_usd_fx_mode(tmp_path, mode, expected):  # SPEC S3.5 / D7
+    cfg = {**load_config(), "fx_mode": mode}
+    clean, _ = normalize(load_raw(write_csv(tmp_path, [{"amount": "108.00", "currency": "EUR"}])), cfg)
+    assert clean.loc[0, "amount_usd"] == expected
+
+
+def test_amount_usd_rounds_half_up(tmp_path):  # SPEC S3.5 rounding
+    clean, _ = run(tmp_path, [{"amount": "0.27", "currency": "EUR"}])  # 0.27 / 1.08 = 0.25 exactly
+    assert clean.loc[0, "amount_usd"] == 0.25
+    clean, _ = run(tmp_path, [{"amount": "1.00", "currency": "GBP"}])  # 0.787... -> 0.79
+    assert clean.loc[0, "amount_usd"] == 0.79
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("2024-03-05", "2024-03-05"), ("2024/03/05", "2024-03-05"),
+    ("03/05/2024", "2024-03-05"),  # D2: month first
+    ("05-03-2024", "2024-03-05"),  # D1: day first
+    ("Mar 5 2024", "2024-03-05"), ("Mar 05 2024", "2024-03-05"),
+])
+def test_dates(tmp_path, raw, expected):  # SPEC S3.8
+    clean, dq = run(tmp_path, [{"invoice_date": raw, "signup_date": raw}])
+    assert clean.loc[0, "invoice_date"] == pd.Timestamp(expected) == clean.loc[0, "signup_date"] and dq.empty
+
+
+@pytest.mark.parametrize("col", ["signup_date", "invoice_date"])
+@pytest.mark.parametrize("raw", ["13/45/2024", "2024.03.05", "March 5 2024", ""])
+def test_bad_date_excluded(tmp_path, col, raw):  # SPEC S3.8
+    clean, dq = run(tmp_path, [{col: raw}])
+    assert clean.empty and len(dq) == 1
+    row = dq.iloc[0]
+    assert (row.rule_id, row.action, row.note) == ("BAD_DATE", "excluded", col)
+    assert row.raw_value == raw if raw else pd.isna(row.raw_value)
+
+
+def test_mrr(tmp_path):  # SPEC S3.10: independent of billing cycle and currency
+    clean, _ = run(tmp_path, [{"plan": "Enterprise", "seats": "10", "discount_pct": "15", "billing_cycle": "annual",
+                               "currency": "EUR"}])
+    assert clean.loc[0, "mrr_usd"] == 2541.50  # 299 * 10 * 0.85
+
+
+@pytest.mark.parametrize("date,future", [("2026-12-18", False), ("2026-12-19", True)])
+def test_is_future_dated(tmp_path, date, future):  # SPEC S2: invoice_date > config.run_date
+    clean, _ = run(tmp_path, [{"invoice_date": date}])
+    assert bool(clean.loc[0, "is_future_dated"]) is future
+
+
+def test_real_file_t2():
+    clean, dq = normalize(load_raw(ROOT / load_config()["data"]["raw_path"]))
+    assert not dq.rule_id.isin(["BAD_DATE", "BAD_AMOUNT", "CURRENCY_MISMATCH"]).any()
+    assert ((clean.status == "refunded") == (clean.amount_local < 0)).all()  # D5 sign rule

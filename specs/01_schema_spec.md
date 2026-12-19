@@ -43,7 +43,7 @@ Every rule below has an ID; code must cite it (`# SPEC S3.2`).
 - **S3.2 billing_cycle:** monthly ← {monthly}; annual ← {annual, annually, yearly}.
 - **S3.3 status:** paid ← {paid, complete, completed, success}; pending ← {pending, in_review, awaiting}; failed ← {failed, declined, error}; refunded ← {refunded, refund, charged_back}; void ← {void, cancelled, canceled}.
 - **Unmapped values in S3.1–S3.3 and S3.9 → row goes to `dq_log` as `UNMAPPED_<COL>` and is excluded.** Never guess a mapping.
-- **S3.4 amount_local:** strip `$ € £`, thousands commas and the currency suffix (`USD|EUR|GBP`); parse as decimal; take the absolute value; **negate it if status = refunded** (D5). If a symbol or suffix currency ≠ `currency`, log `CURRENCY_MISMATCH` (0 rows today, but the check is required). Values with no cents (e.g. `31432`) are accepted as-is.
+- **S3.4 amount_local:** strip `$ € £`, thousands commas and the currency suffix (`USD|EUR|GBP`); parse as decimal; take the absolute value; **negate it if status = refunded** (D5). If a symbol or suffix currency ≠ `currency`, log `CURRENCY_MISMATCH` and exclude the row (0 rows today, but the check is required). An amount that is not a number after stripping → `BAD_AMOUNT`, excluded. Arithmetic uses exact decimals, rounded half-up to the cent. Values with no cents (e.g. `31432`) are accepted as-is.
 - **S3.5 amount_usd:** `round(amount_local / fx[currency], 2)`, with fx from `config.yaml`: `{USD: 1.00, EUR: 1.08, GBP: 1.27}`. Direction is assumption D7 (divide: it reconciles to list price). Expose it as config `fx_mode: divide|multiply`, default `divide`.
 - **S3.6 contact_email:** replace `_at_` with `@`; lowercase. `email_valid` = matches `^[^@\s]+@[^@\s]+\.[^@\s]+$`. Blank → NULL with `email_valid = false`.
 - **S3.7 payment_method:** credit_card ← {credit card, credit_card}; ach ← {ach}; wire ← {wire, wire transfer}; invoice ← {invoice}; blank → NULL.
@@ -76,8 +76,9 @@ Columns: `invoice_id, rule_id, raw_value, action ('fixed'|'excluded'|'dropped'),
 | `UNMAPPED_PAYMENT_METHOD` | fixed (set to NULL, row kept) | S3.7 |
 | `EMAIL_AT_FIXED` | fixed | S3.6 (invalid emails are not logged; `email_valid` captures them) |
 | `OUT_OF_RANGE_SEATS` (integer > 0), `OUT_OF_RANGE_DISCOUNT_PCT` (0 ≤ x < 100), `OUT_OF_RANGE_CSAT_SCORE` (integer 1–5, NULL allowed), `OUT_OF_RANGE_SUPPORT_TICKETS` (integer ≥ 0) | excluded | S2 types/ranges; a non-numeric or (non-nullable) NULL value also counts as out of range |
-| `CURRENCY_MISMATCH` | see S3.4 (to be settled in T2) | S3.4 |
-| `BAD_DATE` | excluded | S3.8 |
+| `CURRENCY_MISMATCH` | excluded | S3.4 (symbol/suffix currency ≠ `currency`) |
+| `BAD_AMOUNT` | excluded | S3.4 (not a number after stripping, or blank) |
+| `BAD_DATE` | excluded | S3.8 (`note` names the column: signup_date or invoice_date) |
 | `NEAR_DUP_DROPPED` | dropped | S4.2 |
 
 No log rows for trimming (S1.2).

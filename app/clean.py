@@ -1,7 +1,11 @@
 """Load + normalize raw invoices (specs/01_schema_spec.md S1, S3, S6)."""
+import datetime as dt
 import re
+from decimal import ROUND_HALF_UP, Decimal
 
 import pandas as pd
+
+from app.config import load_config
 
 # SPEC S6: dq_log columns
 DQ_COLUMNS = ["invoice_id", "rule_id", "raw_value", "action", "note"]
@@ -35,6 +39,19 @@ NUMERIC = {
     "csat_score": (True, True, lambda x: (x >= 1) & (x <= 5)),
     "support_tickets": (True, False, lambda x: x >= 0),
 }
+
+
+# SPEC S3.4: optional symbol, signed number with thousands commas, optional currency suffix
+AMOUNT_RE = re.compile(r"^([$€£])?\s*(-?\d[\d,]*(?:\.\d+)?)\s*(USD|EUR|GBP)?$")
+SYMBOL = {"$": "USD", "€": "EUR", "£": "GBP"}
+CENT = Decimal("0.01")
+
+# SPEC S3.8: tried in order (D2: NN/NN/YYYY is month-first; D1: NN-NN-YYYY is day-first)
+DATE_FORMATS = [(re.compile(r"\d{4}-\d{2}-\d{2}"), "%Y-%m-%d"),
+                (re.compile(r"\d{4}/\d{2}/\d{2}"), "%Y/%m/%d"),
+                (re.compile(r"\d{2}/\d{2}/\d{4}"), "%m/%d/%Y"),
+                (re.compile(r"\d{2}-\d{2}-\d{4}"), "%d-%m-%Y"),
+                (re.compile(r"[A-Z][a-z]{2} \d{1,2} \d{4}"), "%b %d %Y")]
 
 
 def load_raw(path) -> pd.DataFrame:
@@ -75,8 +92,53 @@ def _numeric(df, col, dq):
     return (num.astype("Int64") if integer else num.round(2)), bad
 
 
-def normalize(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Apply S3.1-S3.3, S3.6, S3.7, S3.9 and numeric checks. Returns (clean, dq_log)."""
+def _amount(df, dq):
+    """SPEC S3.4: parse, check currency marker, abs, sign from status (D5)."""
+    out, bad = [], []
+    for iid, raw, cur, status in zip(df["invoice_id"], df["amount"], df["currency"], df["status"]):
+        m = AMOUNT_RE.match(raw) if isinstance(raw, str) else None
+        if not m:
+            _log(dq, [iid], "BAD_AMOUNT", [raw], "excluded")
+            out.append(None); bad.append(True); continue
+        markers = {SYMBOL[m[1]]} if m[1] else set()
+        markers |= {m[3]} if m[3] else set()
+        if markers - {cur}:
+            _log(dq, [iid], "CURRENCY_MISMATCH", [raw], "excluded", f"currency={cur}")
+            out.append(None); bad.append(True); continue
+        value = abs(Decimal(m[2].replace(",", "")))
+        out.append(-value if status == "refunded" else value)
+        bad.append(False)
+    return out, pd.Series(bad, index=df.index)
+
+
+def _to_usd(local: Decimal, currency: str, cfg) -> Decimal:
+    """SPEC S3.5 / D7: divide (default) or multiply by config fx, half-up to the cent."""
+    rate = Decimal(str(cfg["fx"][currency]))
+    usd = local / rate if cfg["fx_mode"] == "divide" else local * rate
+    return usd.quantize(CENT, ROUND_HALF_UP)
+
+
+def _parse_date(value):
+    """SPEC S3.8: first matching pattern wins; None if no pattern or not a real date."""
+    for pattern, fmt in DATE_FORMATS:
+        if isinstance(value, str) and pattern.fullmatch(value):
+            try:
+                return dt.datetime.strptime(value, fmt).date()
+            except ValueError:
+                return None
+    return None
+
+
+def _date(df, col, dq):
+    parsed = df[col].map(_parse_date, na_action=None)
+    bad = parsed.isna()
+    _log(dq, df.loc[bad, "invoice_id"], "BAD_DATE", df.loc[bad, col], "excluded", col)
+    return pd.to_datetime(parsed), bad
+
+
+def normalize(raw: pd.DataFrame, cfg: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Apply S3.1-S3.10 and numeric checks. Returns (clean, dq_log)."""
+    cfg = cfg or load_config()
     dq: list[dict] = []
     df = raw.copy()
     excluded = pd.Series(False, index=df.index)
@@ -97,6 +159,21 @@ def normalize(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         df[col], bad = _numeric(df, col, dq)
         excluded |= bad
 
+    local, bad = _amount(df, dq)  # SPEC S3.4
+    excluded |= bad
+    for col in ["signup_date", "invoice_date"]:  # SPEC S3.8
+        df[col], bad = _date(df, col, dq)
+        excluded |= bad
+
     df["churned"] = df["churned"].astype("boolean")
-    clean = df[~excluded].reset_index(drop=True)
+    df["amount_local"] = local
+    clean = df[~excluded].drop(columns="amount").reset_index(drop=True)
+
+    usd = [_to_usd(a, c, cfg) for a, c in zip(clean["amount_local"], clean["currency"])]  # SPEC S3.5
+    mrr = [(cfg["list_price"][p] * s * (1 - Decimal(str(d)) / 100)).quantize(CENT, ROUND_HALF_UP)  # SPEC S3.10
+           for p, s, d in zip(clean["plan"], clean["seats"], clean["discount_pct"])]
+    clean["amount_local"] = [float(a) for a in clean["amount_local"]]  # cast to DECIMAL(14,2) in T3
+    clean["amount_usd"] = [float(u) for u in usd]
+    clean["mrr_usd"] = [float(m) for m in mrr]
+    clean["is_future_dated"] = clean["invoice_date"] > pd.Timestamp(cfg["run_date"])  # SPEC S2 (config.run_date)
     return clean, pd.DataFrame(dq, columns=DQ_COLUMNS)
