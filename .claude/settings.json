@@ -1,0 +1,6 @@
+{
+  "permissions": {
+    "allow": ["Bash(pytest:*)", "Bash(python -m app:*)", "Bash(python -m evals.run:*)", "Bash(git status)", "Bash(git diff:*)"],
+    "deny": ["Read(./.env)"]
+  }
+}
