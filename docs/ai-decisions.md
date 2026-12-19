@@ -91,3 +91,10 @@ T6: Claude raised 8 points; all approved as suggested, with spec 04 amended:
 8. pytest stays offline: the grading checks and runner are tested with canned rows and `Answer`s.
 Live result (ollama / qwen2.5-coder:7b): metric 7/7; agent: E2, E3, E4, E6 PASS; **E1 FAIL** (as above); **E5 FAIL**; E7 XFAIL; median latency ~2.2 s, max ~6.7 s.
 **Finding (open):** E5 and E7 fail because the model adds `WHERE year = 2026` although neither question names a year. The likely trigger is the T5 prompt line "Today is 2026-12-18. 'This year' means 2026." It's a general prompt bias, not ambiguous wording. E7 didn't fail for its documented reason (grouping by account_name); it grouped by account_id but with the wrong time filter. The prompt is unchanged pending the user's decision.
+
+### T6 follow-up: E5 prompt fix (separate change, user-approved)
+- **Change:** the T5 prompt line "Today is 2026-12-18. 'This year' means 2026." becomes: filter by date only when the question names a time period; otherwise query all time and never add a year filter unasked; today's date is for relative periods only. This is a general rule, not aimed at one eval question.
+- **Before:** E5 and E7 SQL had `WHERE year = 2026` → wrong top 5.
+- **After:** the year filter is gone from both (confirmed in the generated SQL). Agent results are unchanged at 4/7: E1 FAIL (ambiguous wording, as agreed), **E5 still FAIL**, E7 XFAIL. Median latency ~2.2 s.
+- **Second cause found (open):** the model now writes `GROUP BY account_id, account_name`. Names vary within an account_id (D6), so each account's revenue is split across its names, and the top 5 becomes a tie at $747,500 instead of ACC-9893 at $845,500. This breaks glossary rule 2 ("never group by account_name") and is E7's documented risk. No further prompt change pending the user's decision.
+- **Decision (user):** commit the prompt fix as is. The account_name grouping is recorded as a **T7 known limitation** (task line updated), with no guardrail for now.

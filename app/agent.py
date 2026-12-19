@@ -166,7 +166,9 @@ def build_prompt(db_path, cfg: dict) -> str:
 Rules:
 - Query ONLY these views: {", ".join(sorted(ALLOWED_VIEWS))}. No other tables exist for you.
 - Write exactly one read-only SELECT (CTEs allowed). Pick a metric from a view; never redefine one.
-- Today is {cfg["run_date"]}. "This year" means {cfg["run_date"].year}.
+- Only filter by date when the question names a time period (a year, quarter, month, or a relative
+  period such as "this year" or "last quarter"). Otherwise query all time; never add a year filter on your own.
+- For relative periods only: today is {cfg["run_date"]} ("this year" = {cfg["run_date"].year}).
 - If the question is not about this data (invoices, revenue, refunds, MRR, accounts, churn, receivables),
   set in_scope to false and sql to "".
 - Put any interpretation you made (time window, active vs all accounts, sign of refunds) in assumptions.

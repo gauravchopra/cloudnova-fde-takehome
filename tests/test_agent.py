@@ -119,6 +119,7 @@ def test_prompt_exposes_only_views(cfg):  # SPEC 03 Flow 1: raw tables are not e
     for raw in ["invoices_clean", "dq_log", "FROM accounts"]:  # amount_local appears only in glossary rule 3
         assert raw not in prompt
     assert "account_name as a label only" in prompt  # glossary rule 2
+    assert "Otherwise query all time" in prompt and "never add a year filter" in prompt  # E5 prompt fix
 
 
 class FakeClient:
