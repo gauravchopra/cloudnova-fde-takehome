@@ -20,16 +20,20 @@ def write_csv(tmp_path, rows):
 
 
 def run(tmp_path, rows):
-    return normalize(load_raw(write_csv(tmp_path, rows)))
+    return normalize(load_raw(write_csv(tmp_path, rows))[0])
 
 
 def test_load_trims_then_nulls_and_drops_exact_dups(tmp_path):  # SPEC S1.1-S1.3
     p = write_csv(tmp_path, [{"plan": " Starter ", "industry": "   "}, {"plan": " Starter ", "industry": "   "},
                              {"invoice_id": "INV-2", "plan": "Starter"}])
-    df = load_raw(p)
+    df, dq = load_raw(p)
     assert len(df) == 2  # exact dup on raw values dropped; INV-2 differs raw
+    assert list(df.source_row) == [1, 3]  # SPEC S6: original 1-based row numbers kept
+    assert dq[["source_row", "rule_id", "action", "note"]].values.tolist() == [
+        [2, "EXACT_DUP_DROPPED", "dropped", "duplicate of source_row 1"]]
     assert df.loc[0, "plan"] == "Starter" and pd.isna(df.loc[0, "industry"])
-    assert (df.map(lambda v: isinstance(v, str)) | df.isna()).all().all()  # no type inference
+    data = df.drop(columns="source_row")
+    assert (data.map(lambda v: isinstance(v, str)) | data.isna()).all().all()  # no type inference
 
 
 @pytest.mark.parametrize("col,raw,expected", [
@@ -54,7 +58,7 @@ def test_status_raw_kept(tmp_path):  # SPEC S2 status_raw
 def test_unmapped_excluded(tmp_path, col):  # SPEC S3 unmapped rule
     clean, dq = run(tmp_path, [{col: "mystery"}, {"invoice_id": "INV-2"}])
     assert list(clean.invoice_id) == ["INV-2"]
-    assert dq.to_dict("records") == [{"invoice_id": "INV-1", "rule_id": f"UNMAPPED_{col.upper()}",
+    assert dq.to_dict("records") == [{"source_row": 1, "invoice_id": "INV-1", "rule_id": f"UNMAPPED_{col.upper()}",
                                       "raw_value": "mystery", "action": "excluded", "note": ""}]
 
 
@@ -89,8 +93,8 @@ def test_numeric_casts_and_blank_csat_allowed(tmp_path):  # SPEC S2
 
 
 def test_real_file():  # counts from raw-value profiling of the provided CSV, not pipeline output
-    raw = load_raw(ROOT / load_config()["data"]["raw_path"])
-    assert len(raw) == 5043  # SPEC S1.3: 5,125 - 82 exact dups
+    raw, load_dq = load_raw(ROOT / load_config()["data"]["raw_path"])
+    assert len(raw) == 5043 and len(load_dq) == 82  # SPEC S1.3: 5,125 - 82 exact dups (D3)
     clean, dq = normalize(raw)
     assert len(clean) == 5043  # nothing unmapped / out of range today
     assert set(dq.rule_id) == {"EMAIL_AT_FIXED"}
@@ -119,7 +123,7 @@ def test_amount_rejected(tmp_path, raw, rule):  # SPEC S3.4 / S6
 @pytest.mark.parametrize("mode,expected", [("divide", 100.00), ("multiply", 116.64)])
 def test_amount_usd_fx_mode(tmp_path, mode, expected):  # SPEC S3.5 / D7
     cfg = {**load_config(), "fx_mode": mode}
-    clean, _ = normalize(load_raw(write_csv(tmp_path, [{"amount": "108.00", "currency": "EUR"}])), cfg)
+    clean, _ = normalize(load_raw(write_csv(tmp_path, [{"amount": "108.00", "currency": "EUR"}]))[0], cfg)
     assert clean.loc[0, "amount_usd"] == expected
 
 
@@ -164,6 +168,6 @@ def test_is_future_dated(tmp_path, date, future):  # SPEC S2: invoice_date > con
 
 
 def test_real_file_t2():
-    clean, dq = normalize(load_raw(ROOT / load_config()["data"]["raw_path"]))
+    clean, dq = normalize(load_raw(ROOT / load_config()["data"]["raw_path"])[0])
     assert not dq.rule_id.isin(["BAD_DATE", "BAD_AMOUNT", "CURRENCY_MISMATCH"]).any()
     assert ((clean.status == "refunded") == (clean.amount_local < 0)).all()  # D5 sign rule

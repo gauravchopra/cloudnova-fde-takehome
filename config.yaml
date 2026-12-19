@@ -9,6 +9,7 @@ db:
 
 data:
   raw_path: data/cloudnova_invoices.csv  # SPEC S1
+  expected_rows: 5000  # SPEC S7: row count of invoices_clean on the provided file
 
 run_date: 2026-12-18  # SPEC S2 is_future_dated: invoice_date > run_date (pinned for reproducible evals)
 

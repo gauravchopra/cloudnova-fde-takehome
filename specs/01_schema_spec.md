@@ -60,15 +60,15 @@ Every rule below has an ID; code must cite it (`# SPEC S3.2`).
 
 ## S4. Deduplication (runs after S3)
 - S4.1 Exact duplicates: see S1.3 (removed at load).
-- S4.2 For each `invoice_id` that is still duplicated, keep the row whose normalized status ranks first in **[refunded, void, paid, failed, pending]**. Set `had_status_conflict = true` on the kept row if the group had more than one distinct normalized status (16 ids). Log every dropped row to `dq_log` as `NEAR_DUP_DROPPED`.
+- S4.2 For each `invoice_id` that is still duplicated, keep the row whose normalized status ranks first in **[refunded, void, paid, failed, pending]**; on a tie (same normalized status, 27 ids, only `status_raw` differs) keep the row that comes first in the file (lowest `source_row`). Groups of 3+ rows follow the same rule. Set `had_status_conflict = true` on the kept row if the group had more than one distinct normalized status (16 ids). Log every dropped row to `dq_log` as `NEAR_DUP_DROPPED`.
 - S4.3 After S4, `invoice_id` must be unique. Assert this.
 
 ## S5. `accounts` table (one row per account_id)
-- Attributes `account_name, region, industry, plan, seats, discount_pct, churned, csat_score, mrr_usd` come from the account's **latest invoice** (order by invoice_date DESC, invoice_id DESC).
+- Attributes `account_name, region, industry, plan, seats, discount_pct, churned, csat_score, mrr_usd` come from the account's **latest invoice** (order by invoice_date DESC, invoice_id DESC; invoice_id compares as text; 0 accounts have two invoices on one date today). A NULL csat_score on the latest invoice stays NULL.
 - `first_signup_date` = min(signup_date); `invoice_count`; `is_active` = NOT churned.
 
 ## S6. `dq_log`
-Columns: `invoice_id, rule_id, raw_value, action ('fixed'|'excluded'|'dropped'), note`.
+Columns: `source_row, invoice_id, rule_id, raw_value, action ('fixed'|'excluded'|'dropped'), note`. `source_row` is the 1-based data row in the raw CSV (header not counted); it identifies a row even when `invoice_id` repeats. A row with several problems gets one entry per problem.
 
 | rule_id | action | Source |
 |---|---|---|
@@ -79,13 +79,16 @@ Columns: `invoice_id, rule_id, raw_value, action ('fixed'|'excluded'|'dropped'),
 | `CURRENCY_MISMATCH` | excluded | S3.4 (symbol/suffix currency ≠ `currency`) |
 | `BAD_AMOUNT` | excluded | S3.4 (not a number after stripping, or blank) |
 | `BAD_DATE` | excluded | S3.8 (`note` names the column: signup_date or invoice_date) |
-| `NEAR_DUP_DROPPED` | dropped | S4.2 |
+| `EXACT_DUP_DROPPED` | dropped | S1.3 (`note` names the kept `source_row`) |
+| `NEAR_DUP_DROPPED` | dropped | S4.2 (`raw_value` = dropped `status_raw`; `note` names the kept row) |
 
 No log rows for trimming (S1.2).
 The pipeline prints a summary of counts per rule_id at the end of every run.
 
 ## S7. Acceptance checks (pipeline fails if any is false)
-- Row count of `invoices_clean` = 5,000 on the provided file.
+- Row count of `invoices_clean` = `config.data.expected_rows` (5,000 on the provided file).
 - `invoice_id` unique; no NULLs in non-nullable columns.
 - Every refunded row has amount_local < 0; every other row has amount_local ≥ 0.
 - Reconciliation: for ≥ 99% of rows, `|amount_usd| / (mrr_usd × (10 if annual else 1))` is within 1 ± 0.01. This also catches an inverted FX setting.
+- Row reconciliation: raw CSV rows = `invoices_clean` rows + distinct `source_row` with action `dropped` + distinct `source_row` with action `excluded` (5,125 = 5,000 + 125 + 0).
+- On any failure the build stops with every failing check listed and writes nothing, so the previous database is left intact. Each successful build fully replaces the three tables.

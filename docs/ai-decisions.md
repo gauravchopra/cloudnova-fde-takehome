@@ -24,3 +24,18 @@ T2: Claude flagged 4 gaps. Resolved, with spec 01 S3.4 and S6 amended:
 4. `BAD_DATE` logs the failing column in `note`; it stays one rule ID.
 Rounding: exact decimals, half-up to the cent. This was checked against float rounding: identical on all 5,043 rows, so no decision was needed.
 Observation (not yet resolved): the S2 rule flags 79 rows as future-dated: 62 dated 2027 plus 17 dated 2026-12-19..31. Overview Q3 says "62 invoices dated 2027", which counts only the 2027 ones.
+
+## T3
+T3 folds in two follow-ups from T2: overview Q3 is reworded to "79 future-dated (62 in 2027, 17 in late Dec 2026, vs run_date 2026-12-18)", and the 82 exact duplicates are logged as `EXACT_DUP_DROPPED` with a new S7 row reconciliation (raw = clean + dropped + excluded).
+Claude flagged 3 gaps with real rows; all resolved as suggested, with spec 01 S4.2, S6 and S7 amended:
+1. Same-status near-dup ties (27 ids, only `status_raw` differs) → keep the first row in the file.
+2. `dq_log` gains `source_row` (1-based CSV data row), so the reconciliation counts rows, not log entries, even when `invoice_id` repeats.
+3. `data.expected_rows: 5000` in config replaces the hard-coded S7 count.
+Zero-row defaults, applied per the user's instruction and logged here:
+- One log entry per problem on a row; reconciliation counts distinct `source_row`.
+- Near-dup groups of 3+ rows use the same rule.
+- An S7 failure raises with every failing check listed, before anything is written to DuckDB.
+- Each build is a full rebuild (`CREATE OR REPLACE`).
+- `accounts.csat_score` stays NULL if the latest invoice has none.
+- The S5 tie-break compares `invoice_id` as text (as SQL VARCHAR would); 0 accounts have two invoices on one date.
+Result: raw 5,125 = clean 5,000 + dropped 125 (82 exact + 43 near) + excluded 0; 16 status conflicts; 3,815 accounts.

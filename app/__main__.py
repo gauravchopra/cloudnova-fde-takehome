@@ -11,7 +11,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.cmd == "build":
-        raise NotImplementedError("build: implemented in T3")
+        from app.build import AcceptanceError, build
+        try:
+            print(build())
+        except AcceptanceError as e:
+            raise SystemExit(str(e))
+        return
     raise NotImplementedError("ask: implemented in T5")
 
 

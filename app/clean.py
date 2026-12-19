@@ -8,7 +8,7 @@ import pandas as pd
 from app.config import load_config
 
 # SPEC S6: dq_log columns
-DQ_COLUMNS = ["invoice_id", "rule_id", "raw_value", "action", "note"]
+DQ_COLUMNS = ["source_row", "invoice_id", "rule_id", "raw_value", "action", "note"]
 
 # SPEC S3.1
 PLAN = {**dict.fromkeys(["starter", "start", "tier 1"], "starter"),
@@ -54,16 +54,27 @@ DATE_FORMATS = [(re.compile(r"\d{4}-\d{2}-\d{2}"), "%Y-%m-%d"),
                 (re.compile(r"[A-Z][a-z]{2} \d{1,2} \d{4}"), "%b %d %Y")]
 
 
-def load_raw(path) -> pd.DataFrame:
+def load_raw(path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """SPEC S1. Returns (rows, dq_log of EXACT_DUP_DROPPED). Adds source_row (SPEC S6)."""
     df = pd.read_csv(path, dtype=str, keep_default_na=False)  # SPEC S1.1: all strings, no inference
-    df = df.drop_duplicates(ignore_index=True)  # SPEC S1.3: exact dups on raw (untrimmed) values
-    df = df.apply(lambda s: s.str.strip())  # SPEC S1.2: trim first
-    return df.replace("", None)  # SPEC S1.2: then empty -> NULL
+    data_cols = list(df.columns)
+    df.insert(0, "source_row", range(1, len(df) + 1))  # SPEC S6: 1-based data row, header not counted
+    dup = df.duplicated(data_cols)  # SPEC S1.3: exact dups on raw (untrimmed) values; first kept
+    first = df.groupby(data_cols, sort=False)["source_row"].transform("min")
+    dq: list[dict] = []
+    _log(dq, df[dup], "EXACT_DUP_DROPPED", [None] * dup.sum(), "dropped",
+         [f"duplicate of source_row {k}" for k in first[dup]])
+    df = df[~dup].reset_index(drop=True)
+    df[data_cols] = df[data_cols].apply(lambda s: s.str.strip())  # SPEC S1.2: trim first
+    df[data_cols] = df[data_cols].replace("", None)  # SPEC S1.2: then empty -> NULL
+    return df, pd.DataFrame(dq, columns=DQ_COLUMNS)
 
 
-def _log(dq, ids, rule_id, raw, action, note=""):
-    dq.extend({"invoice_id": i, "rule_id": rule_id, "raw_value": r, "action": action, "note": note}
-              for i, r in zip(ids, raw))
+def _log(dq, rows, rule_id, raw, action, note=""):
+    """Append one dq_log entry per row (SPEC S6). `note` may be a str or one value per row."""
+    notes = [note] * len(rows) if isinstance(note, str) else note
+    dq.extend({"source_row": s, "invoice_id": i, "rule_id": rule_id, "raw_value": r, "action": action, "note": n}
+              for s, i, r, n in zip(rows["source_row"], rows["invoice_id"], raw, notes))
 
 
 def _map(df, col, mapping, dq, exclude=True):
@@ -71,7 +82,7 @@ def _map(df, col, mapping, dq, exclude=True):
     raw = df[col]
     mapped = raw.str.lower().map(mapping)
     bad = mapped.isna() if exclude else (mapped.isna() & raw.notna())
-    _log(dq, df.loc[bad, "invoice_id"], f"UNMAPPED_{col.upper()}", raw[bad],
+    _log(dq, df[bad], f"UNMAPPED_{col.upper()}", raw[bad],
          "excluded" if exclude else "fixed", "" if exclude else "set to NULL")
     return mapped, bad
 
@@ -87,28 +98,29 @@ def _numeric(df, col, dq):
     if nullable:
         ok |= raw.isna()
     bad = ~ok
-    _log(dq, df.loc[bad, "invoice_id"], f"OUT_OF_RANGE_{col.upper()}", raw[bad], "excluded")
+    _log(dq, df[bad], f"OUT_OF_RANGE_{col.upper()}", raw[bad], "excluded")
     num = num.where(ok)  # bad rows are excluded anyway; blank them so the cast is safe
     return (num.astype("Int64") if integer else num.round(2)), bad
 
 
 def _amount(df, dq):
     """SPEC S3.4: parse, check currency marker, abs, sign from status (D5)."""
-    out, bad = [], []
-    for iid, raw, cur, status in zip(df["invoice_id"], df["amount"], df["currency"], df["status"]):
+    out, unparsed, mismatch = [], [], []
+    for raw, cur, status in zip(df["amount"], df["currency"], df["status"]):
         m = AMOUNT_RE.match(raw) if isinstance(raw, str) else None
-        if not m:
-            _log(dq, [iid], "BAD_AMOUNT", [raw], "excluded")
-            out.append(None); bad.append(True); continue
-        markers = {SYMBOL[m[1]]} if m[1] else set()
-        markers |= {m[3]} if m[3] else set()
-        if markers - {cur}:
-            _log(dq, [iid], "CURRENCY_MISMATCH", [raw], "excluded", f"currency={cur}")
-            out.append(None); bad.append(True); continue
+        markers = ({SYMBOL[m[1]]} if m and m[1] else set()) | ({m[3]} if m and m[3] else set())
+        unparsed.append(m is None)
+        mismatch.append(bool(markers - {cur}))
+        if m is None or markers - {cur}:
+            out.append(None); continue
         value = abs(Decimal(m[2].replace(",", "")))
         out.append(-value if status == "refunded" else value)
-        bad.append(False)
-    return out, pd.Series(bad, index=df.index)
+    unparsed = pd.Series(unparsed, index=df.index)
+    mismatch = pd.Series(mismatch, index=df.index) & ~unparsed
+    _log(dq, df[unparsed], "BAD_AMOUNT", df.loc[unparsed, "amount"], "excluded")
+    _log(dq, df[mismatch], "CURRENCY_MISMATCH", df.loc[mismatch, "amount"], "excluded",
+         [f"currency={c}" for c in df.loc[mismatch, "currency"]])
+    return out, unparsed | mismatch
 
 
 def _to_usd(local: Decimal, currency: str, cfg) -> Decimal:
@@ -132,7 +144,7 @@ def _parse_date(value):
 def _date(df, col, dq):
     parsed = df[col].map(_parse_date, na_action=None)
     bad = parsed.isna()
-    _log(dq, df.loc[bad, "invoice_id"], "BAD_DATE", df.loc[bad, col], "excluded", col)
+    _log(dq, df[bad], "BAD_DATE", df.loc[bad, col], "excluded", col)
     return pd.to_datetime(parsed), bad
 
 
@@ -151,7 +163,7 @@ def normalize(raw: pd.DataFrame, cfg: dict | None = None) -> tuple[pd.DataFrame,
 
     # SPEC S3.6
     has_at = df["contact_email"].str.contains("_at_", regex=False, na=False)
-    _log(dq, df.loc[has_at, "invoice_id"], "EMAIL_AT_FIXED", df.loc[has_at, "contact_email"], "fixed")
+    _log(dq, df[has_at], "EMAIL_AT_FIXED", df.loc[has_at, "contact_email"], "fixed")
     df["contact_email"] = df["contact_email"].str.replace("_at_", "@", regex=False).str.lower()
     df["email_valid"] = df["contact_email"].str.match(EMAIL_RE).fillna(False).astype(bool)  # blank -> False
 
