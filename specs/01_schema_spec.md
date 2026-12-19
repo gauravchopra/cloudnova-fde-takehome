@@ -1,0 +1,77 @@
+# 01 — Cleaned Schema Spec
+
+Source: `data/cloudnova_invoices.csv` (5,125 rows, 19 columns, all read as strings).
+Target: DuckDB tables `invoices_clean` (expected **5,000 rows**), `accounts`, `dq_log`.
+Every rule below has an ID; code must cite it (`# SPEC S3.2`).
+
+## S1. Load
+- S1.1 Read every column as string; empty string → NULL. Never let the CSV reader infer types.
+- S1.2 Trim whitespace on all fields before any mapping (plan has values like `" Starter "`).
+
+## S2. `invoices_clean` columns
+| Column | Type | Rule | Nullable |
+|---|---|---|---|
+| invoice_id | VARCHAR PK | as-is, pattern `INV-\d+` | no |
+| account_id | VARCHAR | as-is, pattern `ACC-\d+` | no |
+| account_name | VARCHAR | trimmed | no |
+| contact_email | VARCHAR | S3.6 | yes |
+| email_valid | BOOLEAN | S3.6 | no |
+| region | VARCHAR | ∈ {NA, EMEA, APAC, LATAM} | no |
+| industry | VARCHAR | as-is; blank → NULL (422 rows) | yes |
+| plan | VARCHAR | S3.1 ∈ {starter, pro, enterprise} | no |
+| billing_cycle | VARCHAR | S3.2 ∈ {monthly, annual} | no |
+| seats | INTEGER | > 0 | no |
+| currency | VARCHAR | ∈ {USD, EUR, GBP} | no |
+| amount_local | DECIMAL(14,2) | S3.4 | no |
+| amount_usd | DECIMAL(14,2) | S3.5 | no |
+| discount_pct | DECIMAL(5,2) | 0 ≤ x < 100 | no |
+| status | VARCHAR | S3.3 ∈ {paid, pending, failed, refunded, void} | no |
+| status_raw | VARCHAR | original value, kept for audit | no |
+| payment_method | VARCHAR | S3.7 | yes |
+| signup_date | DATE | S3.8 | no |
+| invoice_date | DATE | S3.8 | no |
+| churned | BOOLEAN | S3.9 | no |
+| csat_score | SMALLINT | 1–5; blank → NULL (623 rows) | yes |
+| support_tickets | INTEGER | ≥ 0 | no |
+| mrr_usd | DECIMAL(14,2) | S3.10 | no |
+| is_future_dated | BOOLEAN | invoice_date > run date | no |
+| had_status_conflict | BOOLEAN | S4.2 | no |
+
+## S3. Normalization rules (match case-insensitively after trimming)
+- **S3.1 plan:** starter ← {starter, start, tier 1}; pro ← {pro, professional, tier 2}; enterprise ← {enterprise, ent, tier 3}.
+- **S3.2 billing_cycle:** monthly ← {monthly}; annual ← {annual, annually, yearly}.
+- **S3.3 status:** paid ← {paid, complete, completed, success}; pending ← {pending, in_review, awaiting}; failed ← {failed, declined, error}; refunded ← {refunded, refund, charged_back}; void ← {void, cancelled, canceled}.
+- **Unmapped values in S3.1–S3.3 and S3.9 → row goes to `dq_log` as `UNMAPPED_<COL>` and is excluded.** Never guess a mapping.
+- **S3.4 amount_local:** strip `$ € £`, thousands commas and the currency suffix (`USD|EUR|GBP`); parse as decimal; take the absolute value; **negate it if status = refunded** (D5). If a symbol or suffix currency ≠ `currency`, log `CURRENCY_MISMATCH` (0 rows today, but the check is required). Values with no cents (e.g. `31432`) are accepted as-is.
+- **S3.5 amount_usd:** `round(amount_local / fx[currency], 2)`, with fx from `config.yaml`: `{USD: 1.00, EUR: 1.08, GBP: 1.27}`. Direction is assumption D7 (divide: it reconciles to list price). Expose it as config `fx_mode: divide|multiply`, default `divide`.
+- **S3.6 contact_email:** replace `_at_` with `@`; lowercase. `email_valid` = matches `^[^@\s]+@[^@\s]+\.[^@\s]+$`. Blank → NULL with `email_valid = false`.
+- **S3.7 payment_method:** credit_card ← {credit card, credit_card}; ach ← {ach}; wire ← {wire, wire transfer}; invoice ← {invoice}; blank → NULL.
+- **S3.8 dates:** try these patterns in order; any other shape → `dq_log BAD_DATE`, row excluded.
+  | Pattern | Format |
+  |---|---|
+  | `\d{4}-\d{2}-\d{2}` | %Y-%m-%d |
+  | `\d{4}/\d{2}/\d{2}` | %Y/%m/%d |
+  | `\d{2}/\d{2}/\d{4}` | %m/%d/%Y (D2) |
+  | `\d{2}-\d{2}-\d{4}` | %d-%m-%Y (D1) |
+  | `[A-Z][a-z]{2} \d{1,2} \d{4}` | %b %d %Y |
+- **S3.9 churned:** true ← {true, yes, 1, y}; false ← {false, no, 0, n}.
+- **S3.10 mrr_usd:** `list_price[plan] × seats × (1 − discount_pct/100)`, list_price from config `{starter: 49, pro: 99, enterprise: 299}`. Independent of billing cycle and currency. List price is already USD.
+
+## S4. Deduplication (runs after S3)
+- S4.1 Drop exact duplicates on all 19 raw columns (82 rows).
+- S4.2 For each `invoice_id` that is still duplicated, keep the row whose normalized status ranks first in **[refunded, void, paid, failed, pending]**. Set `had_status_conflict = true` on the kept row if the group had more than one distinct normalized status (16 ids). Log every dropped row to `dq_log` as `NEAR_DUP_DROPPED`.
+- S4.3 After S4, `invoice_id` must be unique. Assert this.
+
+## S5. `accounts` table (one row per account_id)
+- Attributes `account_name, region, industry, plan, seats, discount_pct, churned, csat_score, mrr_usd` come from the account's **latest invoice** (order by invoice_date DESC, invoice_id DESC).
+- `first_signup_date` = min(signup_date); `invoice_count`; `is_active` = NOT churned.
+
+## S6. `dq_log`
+Columns: `invoice_id, rule_id, raw_value, action ('fixed'|'excluded'|'dropped'), note`.
+The pipeline prints a summary of counts per rule_id at the end of every run.
+
+## S7. Acceptance checks (pipeline fails if any is false)
+- Row count of `invoices_clean` = 5,000 on the provided file.
+- `invoice_id` unique; no NULLs in non-nullable columns.
+- Every refunded row has amount_local < 0; every other row has amount_local ≥ 0.
+- Reconciliation: for ≥ 99% of rows, `|amount_usd| / (mrr_usd × (10 if annual else 1))` is within 1 ± 0.01. This also catches an inverted FX setting.
