@@ -34,7 +34,7 @@ Every rule below has an ID; code must cite it (`# SPEC S3.2`).
 | csat_score | SMALLINT | 1–5; blank → NULL (623 rows) | yes |
 | support_tickets | INTEGER | ≥ 0 | no |
 | mrr_usd | DECIMAL(14,2) | S3.10 | no |
-| is_future_dated | BOOLEAN | invoice_date > run date | no |
+| is_future_dated | BOOLEAN | invoice_date > `config.run_date` (pinned, 2026-12-18, for reproducible evals) | no |
 | had_status_conflict | BOOLEAN | S4.2 | no |
 
 ## S3. Normalization rules (match case-insensitively after trimming)
