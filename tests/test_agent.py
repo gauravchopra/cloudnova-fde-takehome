@@ -3,13 +3,18 @@ import json
 import duckdb
 import pytest
 
-from app.agent import REFUSAL_TEXT, SQL_SCHEMA, GuardrailError, ask, build_prompt, guard_sql, run_sql
+from app.agent import (REFUSAL_TEXT, SQL_SCHEMA, GuardrailError, ask, build_prompt, catalog_names, guard_sql,
+                       run_sql)
 from app.llm import LLMError, LLMRefusal
 from app.build import build
 from app.config import load_config
 
 
 # ---------- G1-G3 (pure, no DB) ----------
+
+# what catalog_names() returns for raw tables + views (system views omitted here; covered by the DB tests)
+CATALOG = frozenset({"invoices_clean", "accounts", "dq_log", "v_revenue", "v_refunds", "v_account_mrr",
+                     "v_churn_by_plan", "v_receivables_at_risk"})
 
 @pytest.mark.parametrize("sql,expected", [
     ("select * from v_revenue", "SELECT * FROM v_revenue LIMIT 50"),  # G3 append
@@ -21,7 +26,7 @@ from app.config import load_config
      "SELECT 1 FROM v_revenue UNION ALL SELECT 2 FROM v_refunds LIMIT 50"),
 ])
 def test_guard_allows(sql, expected):  # SPEC G1, G2, G3
-    assert guard_sql(sql) == expected
+    assert guard_sql(sql, CATALOG) == expected
 
 
 @pytest.mark.parametrize("sql,rule", [
@@ -41,7 +46,7 @@ def test_guard_allows(sql, expected):  # SPEC G1, G2, G3
 ])
 def test_guard_rejects(sql, rule):  # SPEC G1, G2
     with pytest.raises(GuardrailError, match=rule):
-        guard_sql(sql)
+        guard_sql(sql, CATALOG)
 
 
 # ---------- G4 + agent flow (built DB, fake LLM) ----------
@@ -52,6 +57,48 @@ def cfg(tmp_path_factory):
     cfg = {**load_config(), "db": {"path": str(path)}}
     build(cfg)
     return cfg
+
+
+# Regression: G2 bypasses found by the background security review (T5 follow-up). Each one read
+# raw data before the fix: a CTE named after a real object resolves to that object inside its own body.
+BYPASS_PAYLOADS = {
+    "self-ref CTE shadows raw table":
+        "WITH invoices_clean AS (SELECT * FROM invoices_clean) SELECT count(*) AS n FROM invoices_clean",
+    "self-ref CTE on dq_log": "WITH dq_log AS (SELECT * FROM dq_log) SELECT count(*) AS n FROM dq_log",
+    "forward ref to later CTE":
+        "WITH a AS (SELECT * FROM accounts), accounts AS (SELECT 1 AS x) SELECT count(*) AS n FROM a",
+    "quoted file path as CTE": 'WITH "data/cloudnova_invoices.csv" AS (SELECT * FROM "data/cloudnova_invoices.csv") '
+                               'SELECT count(*) AS n FROM "data/cloudnova_invoices.csv"',
+}
+
+
+@pytest.mark.parametrize("name", BYPASS_PAYLOADS)
+def test_cte_shadowing_bypasses_rejected(cfg, name):  # SPEC G2
+    with pytest.raises(GuardrailError, match="G2: CTE name"):
+        guard_sql(BYPASS_PAYLOADS[name], catalog_names(cfg["db"]["path"]))
+
+
+def test_catalog_includes_raw_tables_views_and_system_views(cfg):  # SPEC G2
+    catalog = catalog_names(cfg["db"]["path"])
+    assert {"invoices_clean", "accounts", "dq_log", "v_revenue", "duckdb_tables", "sqlite_master"} <= catalog
+
+
+def test_cte_with_safe_name_still_allowed(cfg):  # SPEC G2: legitimate CTEs keep working
+    sql = guard_sql("WITH t AS (SELECT region, amount_usd FROM v_revenue) SELECT count(*) AS n FROM t",
+                    catalog_names(cfg["db"]["path"]))
+    assert run_sql(sql, cfg["db"]["path"], 5)[0]["n"] > 0
+
+
+@pytest.mark.parametrize("sql", ["SELECT count(*) FROM 'data/cloudnova_invoices.csv'",
+                                 "SELECT count(*) FROM read_csv('data/cloudnova_invoices.csv')"])
+def test_connection_blocks_file_reads(cfg, sql):  # SPEC G4 defense in depth: even if a guard missed it
+    with pytest.raises(duckdb.Error, match="Permission Error"):
+        run_sql(sql, cfg["db"]["path"], 5)
+
+
+def test_connection_config_cannot_be_unlocked(cfg):  # SPEC G4: lock_configuration
+    with pytest.raises(duckdb.Error, match="Cannot change configuration"):
+        run_sql("SET enable_external_access = true", cfg["db"]["path"], 5)
 
 
 def test_run_sql_is_read_only(cfg):  # SPEC G4

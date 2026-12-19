@@ -70,3 +70,11 @@ The user has no paid API key, so the LLM provider is now config-driven, with spe
 - One adapter, `app/llm.py`, with `complete_json(system, user, schema)` and `complete_text(system, user)`. Ollama uses its `format` JSON-schema structured output and `temperature: 0` (fine locally; only Sonnet 5.5 rejects temperature). It calls Ollama's HTTP API through the standard library, so there's no new dependency.
 - `ask()`'s flow, the guardrails and the agent tests are unchanged; the fake client now implements the adapter. A new `tests/test_llm.py` covers both adapters without network or API.
 - Live check (local Ollama): refunds → "$8.2M refunded" ✓; out-of-scope weather question → refused ✓; E1 wording ("for paid invoices") → the model added `status='paid'` and returned paid-only gross $29.6M instead of net $27.8M. Left for T6 (agent-layer evals); the prompt was not tuned in T5.
+
+### T5 security follow-up (found by background security review)
+An automated background security review flagged the G2 table allowlist after T5. Claude confirmed with read-only queries that **4 payloads got around it** and read raw data: a CTE named after a raw table that refers to itself (`invoices_clean`, `dq_log`), a forward reference to a later CTE named `accounts`, and a quoted CSV file path used as a CTE name. Cause: G2 let CTE names through everywhere, but inside a CTE's own body (or an earlier CTE) the name still refers to the real object.
+Fix, chosen by the user (a simpler rule than full scope tracking):
+1. **G2**: a CTE name must be a plain identifier and must not collide with any real table or view, including DuckDB system views (case-insensitive, from `catalog_names()`). Every other reference must be one of the 5 views.
+2. **G4 defense in depth**: the agent's connection is read-only with `enable_external_access=false` and `lock_configuration=true`. File reads now fail with a permission error even if the parser misses something, and `SET` can't undo it.
+Regression tests: the 4 payloads, file reads through `'x.csv'` and `read_csv`, the setting being locked, and a check that ordinary CTEs still work. After the fix, the original exploit script is blocked on all 5 payloads.
+Deferred to T7 next steps: put the views in a separate attached DuckDB database so raw tables can't be reached from the agent's connection at all.

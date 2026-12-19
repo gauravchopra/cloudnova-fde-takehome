@@ -1,6 +1,7 @@
 """NL -> SQL agent over the semantic views (specs/03_query_agent_spec.md)."""
 import datetime as dt
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -16,6 +17,9 @@ from app.llm import LLMError, LLMRefusal, make_client
 from app.views import GLOSSARY, VIEWS
 
 ALLOWED_VIEWS = {name for name, _, _ in VIEWS}  # SPEC G2
+PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # SPEC G2: CTE names must be plain identifiers
+# SPEC G4 hardening (defense in depth): no file/network access, settings cannot be changed back by SQL
+LOCKED_CONFIG = {"enable_external_access": False, "lock_configuration": True}
 VALUE_HINT_COLS = {  # small-cardinality columns whose values the LLM may filter on
     "v_revenue": ["region", "plan", "billing_cycle", "currency", "status"],
     "v_account_mrr": ["region", "plan"],
@@ -67,8 +71,25 @@ class GuardrailError(Exception):
 
 # ---------- guardrails ----------
 
-def guard_sql(sql: str, max_rows: int = 50) -> str:
-    """SPEC G1-G3. Returns the SQL to execute (with LIMIT applied) or raises GuardrailError."""
+def _connect(db_path):
+    """Read-only, locked-down connection used for everything the agent runs (SPEC G4)."""
+    return duckdb.connect(str(db_path), read_only=True, config=LOCKED_CONFIG)
+
+
+def catalog_names(db_path) -> frozenset[str]:
+    """Every table and view name in the database (incl. system views), lower-cased, for the G2 CTE check."""
+    with _connect(db_path) as con:
+        rows = con.execute("SELECT table_name FROM duckdb_tables() "
+                           "UNION SELECT view_name FROM duckdb_views()").fetchall()
+    return frozenset(r[0].lower() for r in rows)
+
+
+def guard_sql(sql: str, catalog: frozenset[str], max_rows: int = 50) -> str:
+    """SPEC G1-G3. Returns the SQL to execute (with LIMIT applied) or raises GuardrailError.
+
+    catalog = every real table/view name (catalog_names). A CTE may not reuse one: inside a CTE body
+    its own name still resolves to the real object, which would bypass the allowlist.
+    """
     try:
         statements = [s for s in sqlglot.parse(sql, read="duckdb") if s is not None]
     except sqlglot.errors.ParseError as e:
@@ -79,13 +100,20 @@ def guard_sql(sql: str, max_rows: int = 50) -> str:
     if not isinstance(tree, (exp.Select, exp.SetOperation)):  # SELECT, incl. WITH ... SELECT and UNION
         raise GuardrailError(f"G1: only SELECT is allowed, got {type(tree).__name__.upper()}")
 
-    cte_names = {cte.alias for cte in tree.find_all(exp.CTE)}
+    cte_names = set()
+    for cte in tree.find_all(exp.CTE):  # SPEC G2: CTE names must be safe before they are exempted
+        name = cte.alias
+        if not PLAIN_IDENTIFIER.fullmatch(name or ""):
+            raise GuardrailError(f"G2: CTE name {name!r} is not a plain identifier")
+        if name.lower() in catalog:
+            raise GuardrailError(f"G2: CTE name '{name}' collides with a database table/view")
+        cte_names.add(name.lower())
     for table in tree.find_all(exp.Table):  # SPEC G2
         if not isinstance(table.this, exp.Identifier):
             raise GuardrailError(f"G2: table functions are not allowed ({table.sql('duckdb')})")
         if table.db or table.catalog:
             raise GuardrailError(f"G2: schema-qualified names are not allowed ({table.sql('duckdb')})")
-        if table.name not in ALLOWED_VIEWS | cte_names:
+        if table.name.lower() not in ALLOWED_VIEWS | cte_names:
             raise GuardrailError(f"G2: '{table.name}' is not one of {sorted(ALLOWED_VIEWS)}")
 
     limit = tree.args.get("limit")  # SPEC G3 (+ T5 decision: cap a larger LIMIT at max_rows)
@@ -97,7 +125,7 @@ def guard_sql(sql: str, max_rows: int = 50) -> str:
 
 def run_sql(sql: str, db_path, timeout_s: float) -> list[dict]:
     """SPEC G4: read-only connection; interrupt the query after timeout_s."""
-    with duckdb.connect(str(db_path), read_only=True) as con:
+    with _connect(db_path) as con:
         timer = threading.Timer(timeout_s, con.interrupt)
         timer.start()
         try:
@@ -123,7 +151,7 @@ def _jsonable(v):
 def build_prompt(db_path, cfg: dict) -> str:
     """SPEC 03 Flow 1: rules + view schemas (from DuckDB) + glossary + few-shots. No raw tables."""
     parts = []
-    with duckdb.connect(str(db_path), read_only=True) as con:
+    with _connect(db_path) as con:
         for name, description, _ in VIEWS:
             cols = con.execute(f"DESCRIBE {name}").fetchall()
             lines = [f"### {name}\n{description}", "Columns: " + ", ".join(f"{c[0]} {c[1]}" for c in cols)]
@@ -190,12 +218,13 @@ def ask(question: str, cfg: dict | None = None, client=None) -> Answer:
     try:
         client = client or make_client(cfg)
         system = build_prompt(db_path, cfg)
+        catalog = catalog_names(db_path)
         out = _generate_sql(client, system, question)
         if not out["in_scope"]:  # SPEC G5
             result.status, result.answer = "refused", REFUSAL_TEXT
         else:
             for attempt in range(2):  # SPEC 03: retry once on execution error
-                result.sql = guard_sql(out["sql"], cfg["query"]["max_rows"])
+                result.sql = guard_sql(out["sql"], catalog, cfg["query"]["max_rows"])
                 try:
                     result.rows = run_sql(result.sql, db_path, cfg["query"]["timeout_s"])
                     break

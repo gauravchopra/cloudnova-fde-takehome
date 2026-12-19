@@ -25,9 +25,9 @@ class Answer:
 
 ## Guardrails (the production-hardening item)
 - G1 Parse with `sqlglot`; exactly one statement, of type SELECT. `WITH … SELECT` (CTEs) and `UNION` count as SELECT.
-- G2 Every table referenced must be in the allowlist {v_revenue, v_refunds, v_account_mrr, v_churn_by_plan, v_receivables_at_risk}. CTE names are allowed; table functions (`read_csv(...)`, `duckdb_tables()`), schema-qualified names and `information_schema` are rejected.
+- G2 Every table referenced must be in the allowlist {v_revenue, v_refunds, v_account_mrr, v_churn_by_plan, v_receivables_at_risk}. CTE names are allowed only if they are plain identifiers (`[A-Za-z_][A-Za-z0-9_]*`) **and do not collide with any real table or view in the database** (raw tables, the views, and DuckDB system views, compared case-insensitively). All other references must be in the allowlist. Table functions (`read_csv(...)`, `duckdb_tables()`), schema-qualified names and `information_schema` are rejected. *Why the collision rule:* inside a CTE's own body (or an earlier CTE), its name still resolves to the real object, so `WITH invoices_clean AS (SELECT * FROM invoices_clean) …` would read the raw table. Found by a background security review after T5; the 4 bypass payloads are regression tests.
 - G3 Append `LIMIT 50` if no limit is present; a larger LIMIT is lowered to 50.
-- G4 Query timeout of 5 s; read-only connection.
+- G4 Query timeout of 5 s; read-only connection opened with `enable_external_access=false` and `lock_configuration=true` (defense in depth: no file or network reads even if a guardrail misses something, and SQL cannot turn this back on).
 - G5 If the question is out of scope (not about this data) → `status='refused'` and no SQL. A model refusal (`stop_reason == "refusal"`) also → `status='refused'`. No server-side refusal fallback is used (deliberate, to keep the API surface small).
 - On a SQL execution error (including a G4 timeout), retry once, feeding the DuckDB error back to the LLM, then return `status='error'`. A G1/G2 violation is **not** retried: `status='error'` with the SQL shown.
 
