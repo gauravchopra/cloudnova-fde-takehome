@@ -1,5 +1,5 @@
 """Independent oracle for eval expected values. Written directly from /specs, NOT from the pipeline.
-Usage: python evals/reference_answers.py data/cloudnova_invoices.csv"""
+Usage: python evals/reference_answers.py data/cloudnova_invoices.csv  (or call answers(path))"""
 import re, sys, json
 import pandas as pd
 
@@ -51,7 +51,7 @@ def accounts(df):
     return latest.set_index('account_id')[['plan', 'region', 'churned', 'mrr_usd', 'csat_score']]
 
 
-def main(path):
+def answers(path):
     df = clean(path)
     acc = accounts(df)
     rev = df[df.status.isin(['paid', 'refunded'])]
@@ -72,7 +72,11 @@ def main(path):
     out['Q6_stuck_count'] = stuck.status.value_counts().to_dict()
     out['Q6_exposed_usd'] = round(stuck.amount_usd.sum(), 2)
     out['_rows_after_cleaning'] = int(len(df))
-    print(json.dumps(out, indent=2, default=str))
+    return out
+
+
+def main(path):
+    print(json.dumps(answers(path), indent=2, default=str))
 
 
 if __name__ == '__main__':

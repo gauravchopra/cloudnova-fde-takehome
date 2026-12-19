@@ -7,6 +7,7 @@ import pandas as pd
 
 from app.clean import DQ_COLUMNS, _log, load_raw, normalize
 from app.config import ROOT, load_config
+from app.views import create_views
 
 # SPEC S4.2: first wins on conflict
 PRECEDENCE = ["refunded", "void", "paid", "failed", "pending"]
@@ -107,13 +108,14 @@ def _write_table(con, name: str, df: pd.DataFrame, types: dict) -> None:
 
 
 def write_duckdb(inv: pd.DataFrame, acc: pd.DataFrame, dq: pd.DataFrame, path) -> None:
-    """Full rebuild of invoices_clean, accounts, dq_log in one transaction (SPEC S2, S5, S6)."""
+    """Full rebuild of invoices_clean, accounts, dq_log + views M1-M5 in one transaction (SPEC S2, S5, S6, 02)."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with duckdb.connect(str(path)) as con:
         con.execute("BEGIN")
         _write_table(con, "invoices_clean", inv, INVOICE_TYPES)
         _write_table(con, "accounts", acc, ACCOUNT_TYPES)
         _write_table(con, "dq_log", dq, DQ_TYPES)
+        create_views(con)  # SPEC 02: views rebuilt with the tables, same transaction
         con.execute("COMMIT")
 
 

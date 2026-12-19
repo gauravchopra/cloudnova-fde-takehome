@@ -1,6 +1,6 @@
 # 02 — Metrics Spec (semantic layer)
 
-All business logic lives in these DuckDB views. The NL→SQL agent may query **only** these views. Each view has a one-line description that is passed to the LLM as the metric glossary.
+All business logic lives in these DuckDB views (defined in `app/views.py`, created by `python -m app build` in the same transaction as the tables). The NL→SQL agent may query **only** these views. Each view has a one-line description that is passed to the LLM as the metric glossary.
 
 ## M1. `v_revenue` — recognized revenue lines
 > "Invoices that count toward revenue: paid (positive) and refunded (negative, nets out). Sum amount_usd for net recognized revenue."
@@ -13,7 +13,7 @@ FROM invoices_clean WHERE status IN ('paid','refunded')
 
 ## M2. `v_refunds`
 > "Refunded/charged-back invoices. amount_usd is negative."
-`SELECT ... FROM invoices_clean WHERE status = 'refunded'`
+`SELECT <M1 columns> FROM invoices_clean WHERE status = 'refunded'`. amount_usd stays negative (D5); answers phrase it as money given back, e.g. "$8.2M refunded".
 
 ## M3. `v_account_mrr` — current MRR per account
 > "One row per account with current MRR (USD) from its latest invoice. Churned accounts have is_active = false. For 'average MRR per account', default to active accounts."
@@ -30,7 +30,7 @@ FROM accounts GROUP BY plan
 
 ## M5. `v_receivables_at_risk`
 > "Invoices stuck in pending or failed; amount_usd is the exposed amount."
-`SELECT ... FROM invoices_clean WHERE status IN ('pending','failed')`
+`SELECT <M1 columns> FROM invoices_clean WHERE status IN ('pending','failed')`. `status` lets answers split pending vs failed.
 
 ## Glossary rules passed to the LLM
 1. "Revenue" means `SUM(amount_usd)` from `v_revenue` unless the user explicitly says gross or paid-only.

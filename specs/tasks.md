@@ -4,7 +4,7 @@
 - [x] T1 Load + normalize (S1, S3.1–S3.3, S3.6, S3.7, S3.9) with dq_log. Tests.
 - [x] T2 Dates + amounts + FX + MRR (S3.4, S3.5, S3.8, S3.10). Tests.
 - [x] T3 Dedup (S4) + accounts (S5) + acceptance checks (S7) → DuckDB. `python -m app build` prints the DQ summary.
-- [ ] T4 Views M1–M5. Metric-layer evals E1–E6 pass against reference_answers.py.
+- [x] T4 Views M1–M5. Metric-layer evals E1–E6 pass against reference_answers.py.
 - [ ] T5 NL→SQL `ask()` with guardrails G1–G5. CLI `python -m app ask`.
 - [ ] T6 Agent-layer evals E1–E7, reporting pass/fail and latency.
 - [ ] T7 README (what/why/run/limitations/next steps), Mermaid diagram in `docs/architecture.md`, export the session log to `docs/`.

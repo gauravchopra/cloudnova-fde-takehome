@@ -39,3 +39,14 @@ Zero-row defaults, applied per the user's instruction and logged here:
 - `accounts.csat_score` stays NULL if the latest invoice has none.
 - The S5 tie-break compares `invoice_id` as text (as SQL VARCHAR would); 0 accounts have two invoices on one date.
 Result: raw 5,125 = clean 5,000 + dropped 125 (82 exact + 43 near) + excluded 0; 16 status conflicts; 3,815 accounts.
+
+## T4
+T4: Claude flagged 7 gaps; all resolved as suggested, with specs 02 and 04 amended:
+1. M2 `v_refunds` and M5 `v_receivables_at_risk` reuse M1's columns (the spec said `SELECT ...`).
+2. `evals/reference_answers.py` gains `answers(path) -> dict`; `main()` prints it. The logic is unchanged and it still imports no pipeline code.
+3. E3 compares absolute values; the view stays negative (D5). For T5, answers should phrase it as "$8.2M refunded".
+4. E2 is checked twice: active accounts (E2) and all accounts (E2b); APAC is first in both.
+5. E5's CSAT flag is true, false or unknown (glossary rule 4); the ranking by account_id must match exactly.
+6. `python -m evals.run` reads the built DB and stops if it is missing; no silent rebuild.
+7. One pytest checks that the oracle reproduces the 04 spec table, so spec, oracle and pipeline can't drift apart.
+Result: metric layer 7/7 PASS (E1, E2, E2b, E3, E4, E5, E6).
